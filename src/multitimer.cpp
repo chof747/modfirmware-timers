@@ -8,7 +8,7 @@ using namespace ModFirmWare;
 #define LOGTAG "timer"
 
 // Definition of the static member
-MultiTimer::TimerBinding MultiTimer::timerBinding[MAX_ESP32_NUM_TIMERS] = {{NULL, NULL}, {NULL, NULL}, {NULL, NULL}, {NULL, NULL}};
+MultiTimer::TimerBinding MultiTimer::timerBinding[MAX_ESP32_NUM_TIMERS] = {};
 
 TimerMileStone::TimerMileStone(MultiTimer *timer, time_t time, String name, bool backwards)
     : timer(timer), time(0), name(name)
@@ -21,7 +21,7 @@ MultiTimer::MultiTimer(time_t shortPeriod, time_t longPeriod)
     : duration(0), shortPeriod(shortPeriod), longPeriod(longPeriod), milestones(), currentMilestone(milestones.end()),
       onFinish(NULL), onMileStone(NULL), onPeriod(NULL), onReset(NULL), onPause(NULL),
       state(new TimerReadyState()), elapsed(0), reference(0), lastTimeStamp(0),
-      milestoneReference(0), nextEventTime(0)
+      milestoneReference(0), nextEventTime(0), triggered(false)
 //****************************************************************************************
 {
 }
@@ -29,6 +29,9 @@ MultiTimer::MultiTimer(time_t shortPeriod, time_t longPeriod)
 MultiTimer::~MultiTimer()
 //****************************************************************************************
 {
+#ifdef ESP32
+  dettach(this);
+#endif
   if (nullptr != state)
   {
     delete state;
@@ -154,21 +157,7 @@ time_t MultiTimer::resume()
 //****************************************************************************************
 {
   state->resume(this);
-  /*
-  if (!(state_t::PAUSED == state))
-    return 0;
-
-  reference = MULTITIMER_TIMING() - elapsed;
-  timeNextMilesStone();
-
-  if (NULL != onResume)
-  {
-    onResume(MULTITIMER_TIMING());
-  }
-
-  logger->info(LOGTAG, "Resuming timer at %d with next interval in = %d", MULTITIMER_TIMING(), nextEventTime);
   return elapsed;
-  */
 }
 
 time_t MultiTimer::reset(bool startImmidiately)
@@ -261,7 +250,7 @@ void MultiTimer::timeNextMilesStone()
   if (0 < nextEventTime)
   {
 #ifdef ESP32
-    ESP32Timer *t = attach(this, nextEventTime);
+    auto t = attach(this, nextEventTime);
     if (NULL == t)
     {
       logger->warn(LOGTAG, "Could not attach timer to a HW timer");
@@ -304,6 +293,72 @@ void MultiTimer::checkPeriods()
   lastTimeStamp = now;
 }
 
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+void MultiTimer::timerHandler(void *timer)
+{
+  static_cast<MultiTimer *>(timer)->triggered = true;
+}
+
+esp_timer_handle_t MultiTimer::attach(MultiTimer *mt, time_t interval)
+{
+  TimerBinding *available = nullptr;
+  for (auto &binding : timerBinding)
+  {
+    if (binding.mt == mt)
+    {
+      available = &binding;
+      esp_timer_stop(binding.esp32Timer);
+      break;
+    }
+    if (available == nullptr && binding.mt == nullptr)
+    {
+      available = &binding;
+    }
+  }
+  if (available == nullptr)
+  {
+    return nullptr;
+  }
+
+  if (available->mt == nullptr)
+  {
+    esp_timer_create_args_t args = {};
+    args.callback = timerHandler;
+    args.arg = mt;
+    args.name = "MultiTimer";
+    if (esp_timer_create(&args, &available->esp32Timer) != ESP_OK)
+    {
+      return nullptr;
+    }
+    available->mt = mt;
+  }
+  mt->triggered = false;
+  if (esp_timer_start_once(available->esp32Timer, static_cast<uint64_t>(interval) * 1000) != ESP_OK)
+  {
+    esp_timer_delete(available->esp32Timer);
+    available->esp32Timer = nullptr;
+    available->mt = nullptr;
+    return nullptr;
+  }
+  return available->esp32Timer;
+}
+
+bool MultiTimer::dettach(const MultiTimer *mt)
+{
+  for (auto &binding : timerBinding)
+  {
+    if (binding.mt == mt)
+    {
+      esp_timer_stop(binding.esp32Timer);
+      esp_timer_delete(binding.esp32Timer);
+      binding.esp32Timer = nullptr;
+      binding.mt = nullptr;
+      return true;
+    }
+  }
+  return false;
+}
+#else
 bool MultiTimer::timerHandler(void *timerNo)
 //****************************************************************************************
 {
@@ -367,3 +422,4 @@ bool MultiTimer::dettach(const MultiTimer *mt)
 
   return false;
 }
+#endif

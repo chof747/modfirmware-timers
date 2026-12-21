@@ -9,7 +9,14 @@
 #include "timerstate.h"
 
 #ifdef ESP32
+#include <esp_arduino_version.h>
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+#include <esp_timer.h>
+#include <soc/soc_caps.h>
+#define MAX_ESP32_NUM_TIMERS (SOC_TIMER_GROUPS * SOC_TIMER_GROUP_TIMERS_PER_GROUP)
+#else
 #include "ESP32TimerInterrupt.hpp"
+#endif
 #endif
 
 namespace ModFirmWare
@@ -131,12 +138,21 @@ namespace ModFirmWare
     struct TimerBinding
     {
       MultiTimer *mt;
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+      esp_timer_handle_t esp32Timer;
+#else
       ESP32Timer *esp32Timer;
+#endif
     };
 
     static TimerBinding timerBinding[MAX_ESP32_NUM_TIMERS];
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+    static void timerHandler(void *timer);
+    static esp_timer_handle_t attach(MultiTimer *mt, time_t interval);
+#else
     static bool IRAM_ATTR timerHandler(void *timerNo);
     static ESP32Timer *attach(MultiTimer *mt, time_t interval);
+#endif
     static bool dettach(const MultiTimer *mt);
 #endif
   };
